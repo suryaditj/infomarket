@@ -90,7 +90,7 @@ def build_menu_text() -> str:
         "Pilih tombol di bawah untuk melihat informasi pasar:\n\n"
         "• *Zona Sesi WIB* — Sesi & overlap market\n"
         "• *XAU 24 Jam* — High, low & range 24 jam\n"
-        "• *DXY & USOIL* — Indeks Dolar, minyak WTI & dampak XAU/BTC\n"
+        "• *DXY & USOIL* — Indeks Dolar, minyak & dampak XAU/BTC\n"
         "• *Berita US* — Rilis data & libur bank AS\n"
         "• *Semua Info* — Ringkasan lengkap sekaligus\n"
         "⚡━━━━━━━━━━━━━━━━━━━━━━⚡"
