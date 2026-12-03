@@ -1,23 +1,17 @@
+import asyncio
+import logging
 import os
 import time
-import logging
-import asyncio
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, Conflict, NetworkError, TelegramError, TimedOut
 from telegram.ext import (
     Application,
-    CommandHandler,
     CallbackQueryHandler,
+    CommandHandler,
     ContextTypes,
 )
-from telegram.error import Conflict, NetworkError, TimedOut, TelegramError, BadRequest
 
-from market_info import (
-    get_all_market_info,
-    get_session_wib_info,
-    get_dxy_usoil_info,
-    get_xau_24h_info,
-    get_us_news_info,
-)
+from market_info import ambil_info_by_key
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,141 +23,141 @@ BOT_TOKEN = (
     os.getenv("INFO_BOT_TOKEN", "").strip()
     or os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 )
-
 MAX_POLL_SECONDS = int(os.getenv("MAX_POLL_SECONDS", str(340 * 60)))
 
 
 def home_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🕒 Zona Sesi WIB", callback_data="view:sesi"),
-            InlineKeyboardButton("🥇 XAU 24 Jam", callback_data="view:xau24"),
+            InlineKeyboardButton("💵 Cek DXY", callback_data="view:DXY"),
+            InlineKeyboardButton("🛢️ Cek USOIL", callback_data="view:USOIL"),
         ],
         [
-            InlineKeyboardButton("📊 DXY & USOIL", callback_data="view:dxy"),
-            InlineKeyboardButton("📰 Berita US", callback_data="view:berita"),
+            InlineKeyboardButton("📊 XAU 24 Jam", callback_data="view:XAU_24H"),
+            InlineKeyboardButton("🕒 Sesi XAUUSD", callback_data="view:SESI_XAU"),
         ],
         [
-            InlineKeyboardButton("⚡ Semua Info", callback_data="view:all"),
+            InlineKeyboardButton("📰 Berita US", callback_data="view:NEWS_US"),
+            InlineKeyboardButton("🏦 Bank Holiday", callback_data="view:BANK_HOLIDAY"),
+        ],
+        [
+            InlineKeyboardButton("🏆 Cek Winrate", callback_data="view:WINRATE"),
+            InlineKeyboardButton("⚡ Semua Info", callback_data="view:ALL"),
         ],
     ])
 
 
 def detail_keyboard(current_key: str) -> InlineKeyboardMarkup:
-    quick_buttons = [
-        ("🕒 Sesi", "sesi"),
-        ("🥇 XAU 24h", "xau24"),
-        ("📊 DXY/Oil", "dxy"),
-        ("📰 Berita", "berita"),
-    ]
-
+    cur = (current_key or "ALL").upper()
     row_1 = [
-        InlineKeyboardButton(
-            f"• {label} •" if key == current_key else label,
-            callback_data=f"view:{key}",
-        )
-        for label, key in quick_buttons[:2]
+        InlineKeyboardButton("💵 DXY" if cur != "DXY" else "• 💵 DXY •", callback_data="view:DXY"),
+        InlineKeyboardButton("🛢️ USOIL" if cur != "USOIL" else "• 🛢️ USOIL •", callback_data="view:USOIL"),
+        InlineKeyboardButton("📊 XAU 24h" if cur != "XAU_24H" else "• 📊 XAU 24h •", callback_data="view:XAU_24H"),
     ]
     row_2 = [
-        InlineKeyboardButton(
-            f"• {label} •" if key == current_key else label,
-            callback_data=f"view:{key}",
-        )
-        for label, key in quick_buttons[2:]
+        InlineKeyboardButton("🕒 Sesi" if cur != "SESI_XAU" else "• 🕒 Sesi •", callback_data="view:SESI_XAU"),
+        InlineKeyboardButton("📰 Berita US" if cur != "NEWS_US" else "• 📰 Berita US •", callback_data="view:NEWS_US"),
+        InlineKeyboardButton("🏦 Holiday" if cur != "BANK_HOLIDAY" else "• 🏦 Holiday •", callback_data="view:BANK_HOLIDAY"),
     ]
     row_3 = [
-        InlineKeyboardButton("🔄 Refresh", callback_data=f"view:{current_key}"),
-        InlineKeyboardButton("⚡ Semua Info", callback_data="view:all"),
+        InlineKeyboardButton("🏆 Winrate" if cur != "WINRATE" else "• 🏆 Winrate •", callback_data="view:WINRATE"),
+        InlineKeyboardButton("🔄 Refresh", callback_data=f"view:{cur}"),
     ]
     row_4 = [
-        InlineKeyboardButton("🏠 Menu Utama", callback_data="view:menu"),
+        InlineKeyboardButton("⚡ Semua Info", callback_data="view:ALL"),
+        InlineKeyboardButton("🏠 Menu Utama", callback_data="view:MENU"),
     ]
-
     return InlineKeyboardMarkup([row_1, row_2, row_3, row_4])
 
 
 def build_menu_text() -> str:
     return (
         "⚡━━━━━━━━━━━━━━━━━━━━━━⚡\n"
-        "📡 *MARKET INFO BOT (WIB)*\n"
-        "⚡━━━━━━━━━━━━━━━━━━━━━━⚡\n"
-        "Pilih tombol di bawah untuk melihat informasi pasar:\n\n"
-        "• *Zona Sesi WIB* — Sesi & overlap market\n"
-        "• *XAU 24 Jam* — High, low & range 24 jam\n"
-        "• *DXY & USOIL* — Indeks Dolar, minyak & dampak XAU/BTC\n"
-        "• *Berita US* — Rilis data & libur bank AS\n"
-        "• *Semua Info* — Ringkasan lengkap sekaligus\n"
+        "     📡 *MARKET INFO BOT (WIB)*\n"
+        "⚡━━━━━━━━━━━━━━━━━━━━━━⚡\n\n"
+        "Pilih tombol di bawah untuk cek info pasar:\n"
+        "• *DXY & USOIL* + dampak ke XAUUSD & BTCUSD\n"
+        "• *XAU 24 Jam* & *Sesi XAUUSD* (WIB)\n"
+        "• *Berita US* & *Bank Holiday US*\n"
+        "• *Winrate* & *Semua Info*\n\n"
         "⚡━━━━━━━━━━━━━━━━━━━━━━⚡"
     )
 
 
-def build_info_payload(key: str) -> tuple[str, InlineKeyboardMarkup]:
-    if key == "menu":
+def build_payload(key: str) -> tuple[str, InlineKeyboardMarkup]:
+    upper_key = (key or "MENU").upper()
+    if upper_key == "MENU":
         return build_menu_text(), home_keyboard()
-    if key == "sesi":
-        return get_session_wib_info(), detail_keyboard("sesi")
-    if key == "xau24":
-        return get_xau_24h_info(), detail_keyboard("xau24")
-    if key == "dxy":
-        return get_dxy_usoil_info(), detail_keyboard("dxy")
-    if key == "berita":
-        return get_us_news_info(), detail_keyboard("berita")
-    return get_all_market_info(), detail_keyboard("all")
+    return ambil_info_by_key(upper_key), detail_keyboard(upper_key)
 
 
-async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
-        return
-    await update.message.reply_text(
-        build_menu_text(),
-        parse_mode="Markdown",
-        reply_markup=home_keyboard(),
-    )
-
-
-async def _send_new_info(target_message, key: str) -> None:
-    payload, markup = build_info_payload(key)
-
+async def _send_new_message(target_message, key: str) -> None:
+    payload, markup = build_payload(key)
     if len(payload) <= 4000:
         await target_message.reply_text(
             payload,
             parse_mode="Markdown",
             reply_markup=markup,
         )
-    else:
-        for i in range(0, len(payload), 3900):
-            chunk = payload[i:i + 3900]
-            is_last = (i + 3900) >= len(payload)
-            await target_message.reply_text(
-                chunk,
-                parse_mode="Markdown",
-                reply_markup=markup if is_last else None,
-            )
+        return
+
+    for i in range(0, len(payload), 3900):
+        chunk = payload[i : i + 3900]
+        is_last = (i + 3900) >= len(payload)
+        await target_message.reply_text(
+            chunk,
+            parse_mode="Markdown",
+            reply_markup=markup if is_last else None,
+        )
 
 
-async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
-        await _send_new_info(update.message, "all")
-
-
-async def cmd_sesi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.message:
-        await _send_new_info(update.message, "sesi")
+        await update.message.reply_text(
+            build_menu_text(),
+            parse_mode="Markdown",
+            reply_markup=home_keyboard(),
+        )
 
 
 async def cmd_dxy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
-        await _send_new_info(update.message, "dxy")
+        await _send_new_message(update.message, "DXY")
+
+
+async def cmd_usoil(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await _send_new_message(update.message, "USOIL")
 
 
 async def cmd_xau24(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
-        await _send_new_info(update.message, "xau24")
+        await _send_new_message(update.message, "XAU_24H")
+
+
+async def cmd_sesi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await _send_new_message(update.message, "SESI_XAU")
 
 
 async def cmd_berita(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
-        await _send_new_info(update.message, "berita")
+        await _send_new_message(update.message, "NEWS_US")
+
+
+async def cmd_holiday(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await _send_new_message(update.message, "BANK_HOLIDAY")
+
+
+async def cmd_winrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await _send_new_message(update.message, "WINRATE")
+
+
+async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message:
+        await _send_new_message(update.message, "ALL")
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -171,17 +165,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not query or not query.message:
         return
 
-    data = query.data or ""
-    key = data.split(":", 1)[1] if ":" in data else "menu"
-    payload, markup = build_info_payload(key)
+    data = query.data or "view:MENU"
+    key = data.split(":", 1)[1] if ":" in data else "MENU"
+    payload, markup = build_payload(key)
 
     try:
-        await query.answer("Memperbarui..." if key != "menu" else "Menu utama")
+        await query.answer("Memperbarui..." if key.upper() != "MENU" else "Menu utama")
     except BadRequest:
         pass
 
     if len(payload) > 4000:
-        await _send_new_info(query.message, key)
+        await _send_new_message(query.message, key)
         return
 
     try:
@@ -191,10 +185,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             reply_markup=markup,
         )
     except BadRequest as exc:
-        if "Message is not modified" in str(exc):
-            pass
-        else:
-            await _send_new_info(query.message, key)
+        if "Message is not modified" not in str(exc):
+            await _send_new_message(query.message, key)
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -244,11 +236,14 @@ def main() -> None:
     )
 
     app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("info", cmd_info))
-    app.add_handler(CommandHandler("sesi", cmd_sesi))
     app.add_handler(CommandHandler("dxy", cmd_dxy))
+    app.add_handler(CommandHandler("usoil", cmd_usoil))
     app.add_handler(CommandHandler("xau24", cmd_xau24))
+    app.add_handler(CommandHandler("sesi", cmd_sesi))
     app.add_handler(CommandHandler("berita", cmd_berita))
+    app.add_handler(CommandHandler("holiday", cmd_holiday))
+    app.add_handler(CommandHandler("winrate", cmd_winrate))
+    app.add_handler(CommandHandler("info", cmd_info))
     app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^view:"))
     app.add_error_handler(on_error)
 
