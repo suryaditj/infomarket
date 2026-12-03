@@ -38,7 +38,6 @@ jobs:
       - name: Validate secrets
         env:
           INFO_BOT_TOKEN: ${{ secrets.INFO_BOT_TOKEN }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
           import os
@@ -50,9 +49,8 @@ jobs:
       - name: Start Info Bot Polling
         env:
           INFO_BOT_TOKEN: ${{ secrets.INFO_BOT_TOKEN }}
-          TICKERLAYER_API_KEY: ${{ secrets.TICKERLAYER_API_KEY }}
-          OILPRICEAPI_KEY: ${{ secrets.OILPRICEAPI_KEY }}
-          OILPRICEAPI_CODE: ${{ secrets.OILPRICEAPI_CODE }}
+          OILPRICE_API_KEY: ${{ secrets.OILPRICE_API_KEY }}
+          NEWS_US_FEED_URL: ${{ secrets.NEWS_US_FEED_URL }}
           MAX_POLL_SECONDS: "20400"
         run: python info_bot.py
 
