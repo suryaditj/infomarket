@@ -8,13 +8,14 @@ logger = logging.getLogger(__name__)
 
 WIB = ZoneInfo("Asia/Jakarta")
 
-# API Keys terpisah: TickerLayer untuk DXY & XAUUSD, OilPriceAPI untuk USOIL/WTI
+# TickerLayer: header x-api-key + rute /<feed>/snapshot/<symbol>
 TICKERLAYER_API_KEY = os.getenv("TICKERLAYER_API_KEY", "").strip()
 TICKERLAYER_BASE_URL = os.getenv(
     "TICKERLAYER_BASE_URL",
-    "https://api.tickerlayer.com/api",
+    "https://api.tickerlayer.com",
 ).strip().rstrip("/")
 
+# OilPriceAPI: endpoint /v1/prices/latest?by_code=... + header Authorization: Token <KEY>
 OILPRICEAPI_KEY = (
     os.getenv("OILPRICEAPI_KEY", "").strip()
     or os.getenv("OIL_API_KEY", "").strip()
@@ -25,7 +26,7 @@ OILPRICEAPI_URL = os.getenv(
 ).strip()
 OILPRICEAPI_CODE = os.getenv(
     "OILPRICEAPI_CODE",
-    "WTI_USD",
+    "BRENT_CRUDE_USD",
 ).strip().upper()
 
 REQUEST_TIMEOUT = 15
@@ -129,86 +130,106 @@ def get_session_wib_info(dt: datetime | None = None) -> str:
 
 
 # ============================================================
-# 2. DATA HARGA (DXY, USOIL VIA OILPRICEAPI, XAUUSD 24 JAM)
+# 2. DATA HARGA (DXY & XAUUSD VIA TICKERLAYER, USOIL VIA OILPRICEAPI)
 # ============================================================
 
-def _fetch_tickerlayer_quote(symbol: str) -> dict | None:
+def _fetch_tickerlayer_snapshot(feed: str, symbol: str) -> dict | None:
+    """
+    Mengambil snapshot TickerLayer memakai header x-api-key dan endpoint
+    /<feed>/snapshot/<symbol>.
+    """
     if not TICKERLAYER_API_KEY:
         return None
 
-    endpoints_to_try = [
-        (f"{TICKERLAYER_BASE_URL}/live", {"access_key": TICKERLAYER_API_KEY, "symbols": symbol}),
-        (f"{TICKERLAYER_BASE_URL}/quote", {"access_key": TICKERLAYER_API_KEY, "symbol": symbol}),
-    ]
+    clean_base = TICKERLAYER_BASE_URL
+    if clean_base.endswith("/api"):
+        clean_base = clean_base[:-4]
 
-    for url, params in endpoints_to_try:
-        try:
-            resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-            if resp.status_code != 200:
-                continue
-            data = resp.json()
-            if isinstance(data, dict) and data.get("success") is not False:
-                return data
-        except Exception as exc:
-            logger.debug("TickerLayer fetch gagal untuk %s (%s): %s", symbol, url, exc)
+    url = f"{clean_base}/{feed.strip('/')}/snapshot/{symbol.strip()}"
+    headers = {"x-api-key": TICKERLAYER_API_KEY}
 
+    try:
+        resp = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        logger.debug("TickerLayer snapshot gagal untuk %s/%s: %s", feed, symbol, exc)
+        return None
+
+
+def _fetch_tickerlayer_symbol(symbol: str, preferred_feeds: list[str]) -> dict | None:
+    for feed in preferred_feeds:
+        raw = _fetch_tickerlayer_snapshot(feed, symbol)
+        if isinstance(raw, dict):
+            return raw
     return None
 
 
 def _fetch_oilpriceapi_quote() -> dict | None:
     """
-    Mengambil harga minyak (USOIL / WTI) dari OilPriceAPI dengan API key terpisah.
+    Mengambil harga minyak dari OilPriceAPI (/v1/prices/latest?by_code=...)
+    memakai header Authorization: Token <API_KEY>.
     """
     if not OILPRICEAPI_KEY:
         return None
 
-    headers_list = [
-        {"Authorization": f"Token {OILPRICEAPI_KEY}", "Content-Type": "application/json"},
-        {"Authorization": f"Bearer {OILPRICEAPI_KEY}", "Content-Type": "application/json"},
-    ]
-
+    headers = {
+        "Authorization": f"Token {OILPRICEAPI_KEY}",
+        "Content-Type": "application/json",
+    }
     params = {"by_code": OILPRICEAPI_CODE} if OILPRICEAPI_CODE else None
 
-    for headers in headers_list:
-        try:
-            resp = requests.get(
-                OILPRICEAPI_URL,
-                headers=headers,
-                params=params,
-                timeout=REQUEST_TIMEOUT,
-            )
-            if resp.status_code != 200:
-                continue
+    try:
+        resp = requests.get(
+            OILPRICEAPI_URL,
+            headers=headers,
+            params=params,
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
 
-            payload = resp.json()
-            if not isinstance(payload, dict):
-                continue
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            return None
 
-            data = payload.get("data")
-            if isinstance(data, dict):
-                return {
-                    "price": data.get("price"),
-                    "change": data.get("change"),
-                    "change_pct": data.get("change_percent") or data.get("pct_change"),
-                    "high": data.get("high") or data.get("high_24h"),
-                    "low": data.get("low") or data.get("low_24h"),
-                }
-            if isinstance(data, list) and data and isinstance(data[0], dict):
-                first = data[0]
-                return {
-                    "price": first.get("price"),
-                    "change": first.get("change"),
-                    "change_pct": first.get("change_percent") or first.get("pct_change"),
-                    "high": first.get("high") or first.get("high_24h"),
-                    "low": first.get("low") or first.get("low_24h"),
-                }
-        except Exception as exc:
-            logger.debug("OilPriceAPI fetch gagal: %s", exc)
+        data = payload.get("data")
+        if isinstance(data, dict):
+            return {
+                "symbol": data.get("code") or OILPRICEAPI_CODE or "OIL",
+                "price": data.get("price"),
+                "currency": data.get("currency") or "USD",
+                "unit": data.get("unit") or "",
+                "as_of": data.get("as_of") or data.get("created_at"),
+                "change": data.get("change"),
+                "change_pct": data.get("change_percent") or data.get("pct_change"),
+                "high": data.get("high") or data.get("high_24h"),
+                "low": data.get("low") or data.get("low_24h"),
+            }
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            first = data[0]
+            return {
+                "symbol": first.get("code") or OILPRICEAPI_CODE or "OIL",
+                "price": first.get("price"),
+                "currency": first.get("currency") or "USD",
+                "unit": first.get("unit") or "",
+                "as_of": first.get("as_of") or first.get("created_at"),
+                "change": first.get("change"),
+                "change_pct": first.get("change_percent") or first.get("pct_change"),
+                "high": first.get("high") or first.get("high_24h"),
+                "low": first.get("low") or first.get("low_24h"),
+            }
+    except Exception as exc:
+        logger.debug("OilPriceAPI fetch gagal: %s", exc)
 
     return None
 
 
 def _extract_price_fields(raw: dict | None, symbol: str) -> dict:
+    """
+    Mengekstrak harga terakhir, perubahan, high/low, mata uang, unit, dan waktu
+    dari respons snapshot TickerLayer maupun payload OilPriceAPI.
+    """
     if not isinstance(raw, dict):
         return {
             "symbol": symbol,
@@ -217,38 +238,65 @@ def _extract_price_fields(raw: dict | None, symbol: str) -> dict:
             "change_pct": None,
             "high_24h": None,
             "low_24h": None,
+            "currency": "USD",
+            "unit": "",
+            "as_of": "",
         }
 
-    quotes = raw.get("quotes") or raw.get("data") or raw
+    nested = raw.get("snapshot") or raw.get("quote") or raw.get("quotes") or raw.get("data") or raw
     item = None
 
-    if isinstance(quotes, dict):
+    if isinstance(nested, dict):
         for key in (symbol, symbol.replace("/", ""), symbol.upper()):
-            if key in quotes and isinstance(quotes[key], dict):
-                item = quotes[key]
+            if key in nested and isinstance(nested[key], dict):
+                item = nested[key]
                 break
-        if item is None and all(k not in quotes for k in ("price", "last", "rate")):
-            first_val = next(iter(quotes.values()), None)
+        if item is None and all(
+            k not in nested for k in ("price", "last", "rate", "close", "bid", "ask")
+        ):
+            first_val = next(iter(nested.values()), None)
             if isinstance(first_val, dict):
                 item = first_val
-    elif isinstance(quotes, list) and quotes and isinstance(quotes[0], dict):
-        item = quotes[0]
+    elif isinstance(nested, list) and nested and isinstance(nested[0], dict):
+        item = nested[0]
 
     target = item if isinstance(item, dict) else raw
 
-    price = target.get("price") or target.get("last") or target.get("rate") or target.get("close")
+    price = (
+        target.get("price")
+        or target.get("last")
+        or target.get("rate")
+        or target.get("close")
+        or target.get("mid")
+    )
+    if price is None:
+        bid = _to_float_or_none(target.get("bid"))
+        ask = _to_float_or_none(target.get("ask"))
+        if bid is not None and ask is not None:
+            price = (bid + ask) / 2.0
+        else:
+            price = target.get("bid") or target.get("ask")
+
     change = target.get("change") or target.get("diff")
-    change_pct = target.get("change_percent") or target.get("pct_change") or target.get("change_pct")
+    change_pct = (
+        target.get("change_percent")
+        or target.get("pct_change")
+        or target.get("change_pct")
+        or target.get("percent_change")
+    )
     high_24h = target.get("high") or target.get("high_24h") or target.get("day_high")
     low_24h = target.get("low") or target.get("low_24h") or target.get("day_low")
 
     return {
-        "symbol": symbol,
+        "symbol": raw.get("symbol") or target.get("symbol") or target.get("code") or symbol,
         "price": price,
         "change": change,
         "change_pct": change_pct,
         "high_24h": high_24h,
         "low_24h": low_24h,
+        "currency": target.get("currency") or raw.get("currency") or "USD",
+        "unit": target.get("unit") or raw.get("unit") or "",
+        "as_of": target.get("as_of") or target.get("created_at") or target.get("timestamp") or "",
     }
 
 
@@ -296,23 +344,39 @@ def build_dxy_usoil_impact_summary(dxy: dict, usoil: dict) -> list[str]:
 
 
 def get_dxy_usoil_info() -> str:
-    dxy_raw = _fetch_tickerlayer_quote("DXY")
+    dxy_raw = _fetch_tickerlayer_symbol("DXY", ["indices", "forex", "commodities"])
     usoil_raw = _fetch_oilpriceapi_quote()
 
     dxy = _extract_price_fields(dxy_raw, "DXY")
-    usoil = _extract_price_fields(usoil_raw, "USOIL")
+    usoil = _extract_price_fields(usoil_raw, OILPRICEAPI_CODE or "OIL")
+
+    oil_code_label = usoil["symbol"] or OILPRICEAPI_CODE or "OIL"
+    oil_meta_parts = [p for p in (usoil.get("currency"), usoil.get("unit")) if p]
+    oil_meta_text = f" ({' / '.join(oil_meta_parts)})" if oil_meta_parts else ""
+    oil_as_of_line = (
+        f"• Update  : `{usoil['as_of']}`"
+        if usoil.get("as_of")
+        else None
+    )
 
     sources_active = []
     if dxy["price"] is not None:
         sources_active.append("DXY: TickerLayer")
     if usoil["price"] is not None:
-        sources_active.append(f"USOIL: OilPriceAPI ({OILPRICEAPI_CODE})")
+        sources_active.append(f"OIL: OilPriceAPI ({oil_code_label})")
 
     status_note = (
         "Sumber aktif: " + " | ".join(sources_active)
         if sources_active
-        else "Isi TICKERLAYER_API_KEY (untuk DXY) dan OILPRICEAPI_KEY (untuk USOIL) agar data live tampil."
+        else "Isi TICKERLAYER_API_KEY (untuk DXY) dan OILPRICEAPI_KEY (untuk OIL) agar data live tampil."
     )
+
+    usoil_lines = [
+        f"🛢️ *USOIL — {oil_code_label}{oil_meta_text}*",
+        f"• Harga : *${_fmt_num(usoil['price'], 2)}* | Δ *{_fmt_num(usoil['change'], 2)}* ({_fmt_num(usoil['change_pct'], 2)}%)",
+    ]
+    if oil_as_of_line:
+        usoil_lines.append(oil_as_of_line)
 
     lines = [
         "⚡━━━━━━━━━━━━━━━━━━━━━━⚡",
@@ -321,8 +385,7 @@ def get_dxy_usoil_info() -> str:
         "💵 *DXY (US Dollar Index)*",
         f"• Harga : *{_fmt_num(dxy['price'], 2)}* | Δ *{_fmt_num(dxy['change'], 2)}* ({_fmt_num(dxy['change_pct'], 2)}%)",
         "",
-        f"🛢️ *USOIL ({OILPRICEAPI_CODE})*",
-        f"• Harga : *${_fmt_num(usoil['price'], 2)}* | Δ *{_fmt_num(usoil['change'], 2)}* ({_fmt_num(usoil['change_pct'], 2)}%)",
+        *usoil_lines,
         "",
         *build_dxy_usoil_impact_summary(dxy, usoil),
         "",
@@ -334,7 +397,7 @@ def get_dxy_usoil_info() -> str:
 
 
 def get_xau_24h_info() -> str:
-    xau_raw = _fetch_tickerlayer_quote("XAUUSD") or _fetch_tickerlayer_quote("XAU/USD")
+    xau_raw = _fetch_tickerlayer_symbol("XAUUSD", ["commodities", "forex"])
     xau = _extract_price_fields(xau_raw, "XAUUSD")
 
     high_val = xau["high_24h"]
